@@ -3,6 +3,7 @@
 from pathlib import Path
 import ast
 import pandas as pd
+import numpy as np
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -30,6 +31,11 @@ SWIPE_LABELS = {
 }
 
 SWIPE_COLUMNS = list(SWIPE_LABELS.keys())
+
+# Dataset splitting configuration.
+TRAIN_RATIO = 0.8
+VALIDATION_RATIO = 0.1
+RANDOM_SEED = 42
 
 
 def load_data():
@@ -151,11 +157,68 @@ def encode_features(df):
     return pd.concat([metadata, features], axis=1)
 
 
+def split_data(df):
+    """Split destination interactions by unique questionnaire IDs."""
+    record_ids = np.array(df["record_id"].unique(), copy=True)
+
+    rng = np.random.default_rng(RANDOM_SEED)
+    rng.shuffle(record_ids)
+
+    train_end = int(len(record_ids) * TRAIN_RATIO)
+
+    validation_end = train_end + int(
+        len(record_ids) * VALIDATION_RATIO
+    )
+
+    train_ids = record_ids[:train_end]
+    validation_ids = record_ids[train_end:validation_end]
+    test_ids = record_ids[validation_end:]
+
+    train = df[df["record_id"].isin(train_ids)]
+    validation = df[df["record_id"].isin(validation_ids)]
+    test = df[df["record_id"].isin(test_ids)]
+
+    return train, validation, test
+
+
+def validate_splits(train, validation, test, df):
+    """Verify that dataset splits are disjoint and preserve all interactions."""
+    train_ids = set(train["record_id"])
+    validation_ids = set(validation["record_id"])
+    test_ids = set(test["record_id"])
+
+    assert train_ids.isdisjoint(validation_ids), \
+        "Training and validation records overlap."
+
+    assert train_ids.isdisjoint(test_ids), \
+        "Training and testing records overlap."
+
+    assert validation_ids.isdisjoint(test_ids), \
+        "Validation and testing records overlap."
+
+    assert len(train) + len(validation) + len(test) == len(df), \
+        "Interactions were lost or duplicated during splitting."
+
+    print("All dataset split checks passed.")
+
+
 def save_data(df, filename):
     """Save a DataFrame to the processed data directory."""
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     df.to_csv(PROCESSED_DATA_DIR / filename, index=False)
+
+
+def save_destinations():
+    """Save the mapping between destination IDs and destination names."""
+    destinations = load_destinations()
+
+    df = pd.DataFrame({
+        "destination_id": range(len(destinations)),
+        "destination_name": destinations
+    })
+
+    save_data(df, "destinations.csv")
 
 
 if __name__ == "__main__":
@@ -172,6 +235,18 @@ if __name__ == "__main__":
 
     save_data(df, "encoded_interactions.csv")
 
-    print("Encoded dataset shape:", df.shape)
-    print(df["label"].value_counts())
-    print("Encoded interactions saved successfully.")
+    train, validation, test = split_data(df)
+
+    validate_splits(train, validation, test, df)
+
+    save_data(train, "train.csv")
+    save_data(validation, "validation.csv")
+    save_data(test, "test.csv")
+
+    save_destinations()
+
+    print("Training shape:", train.shape)
+    print("Validation shape:", validation.shape)
+    print("Testing shape:", test.shape)
+
+    print("Preprocessing completed successfully.")
